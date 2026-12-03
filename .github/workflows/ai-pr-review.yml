@@ -1,0 +1,53 @@
+# Ferman — AI PR review caller workflow (comment-triggered, agentic).
+#
+# Trigger: comment `review` (or `/review`) on a pull request. Ferman reviews the PR
+# by exploring the repo (agentic), reading `.github/ferman-prompt.md`, AGENTS.md, and
+# docs/CONVENTIONS.md for context. It does NOT run automatically on pushes or new PRs —
+# reviews are opt-in per PR so the reviewer only runs when a human asks for it.
+#
+# medusa builds and tests on Jenkins (`Jenkinsfile`: build with MEDUSA_BUILD_TEST=n,
+# then test with MEDUSA_BUILD_TEST=y). This workflow is additive — it only adds the
+# AI reviewer and does not replace or duplicate the Jenkins build/test gate.
+#
+# Requires org-level secrets DX_PR_REVIEW_FOUNDRY_ENDPOINT and
+# DX_PR_REVIEW_FOUNDRY_API_KEY (and optional org variable DX_PR_REVIEW_FOUNDRY_MODEL).
+#
+# Note: issue_comment workflows always run from the DEFAULT branch's copy of this
+# file, so it must be merged to master before the trigger works.
+name: Ferman
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ai-pr-review-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # Only on PR comments whose body starts with "review" or "/review".
+    if: >
+      github.event.issue.pull_request &&
+      (startsWith(github.event.comment.body, 'review') ||
+       startsWith(github.event.comment.body, '/review'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Acknowledge trigger
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/issues/comments/${{ github.event.comment.id }}/reactions" \
+            -f content=eyes >/dev/null 2>&1 || true
+
+      - uses: DefensX/ferman@v1
+        with:
+          azure-endpoint: ${{ secrets.DX_PR_REVIEW_FOUNDRY_ENDPOINT }}
+          azure-api-key: ${{ secrets.DX_PR_REVIEW_FOUNDRY_API_KEY }}
+          model: ${{ vars.DX_PR_REVIEW_FOUNDRY_MODEL || 'gpt-4o' }}
+          pr-number: ${{ github.event.issue.number }}
+          # effort: high   # optional — off|minimal|low|medium|high|xhigh (default high)
